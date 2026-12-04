@@ -1,4 +1,5 @@
 import io
+import math
 import os
 import re
 from pathlib import Path
@@ -87,7 +88,6 @@ class CoPoMatrixResponse(BaseModel):
     rows: list[CoPoMatrixRow]
 
 
-# Gemini-safe schemas (strict strings, no Union/anyOf)
 class GeminiMidRow(BaseModel):
     roll_no: str
     q1_co1: Optional[str] = None
@@ -223,10 +223,10 @@ async def extract_mid_pdf(
     prompt = f"""
     Extract all student rows from this PSCMR College Mid-{mid_number} Award List PDF.
     Rules:
-    - Normalize roll numbers (e.g., 22KT1A4401, 23KT5A4401).
-    - Handwritten 'S' in marks columns is "5". '5P' is "5". '4-5' is "4.5".
-    - Use the Total Marks [15 M] column to verify Q1 + Q2 + Q3 (each out of 5).
-    - If a student is absent, set values to "AB". If blank/crossed out, set to null.
+- Normalize roll numbers (e.g., 22KT1A4401, 23KT5A4401).
+- Handwritten 'S' in marks columns is "5". '5P' is "5". '4-5' is "4.5".
+- Use the Total Marks [15 M] column to verify Q1 + Q2 + Q3 (each out of 5).
+- If a student is absent, set values to "AB". If blank/crossed out, set to null.
     """
     parsed = call_gemini_with_fallback(
         client,
@@ -251,8 +251,9 @@ async def extract_mid_pdf(
             if any(v is None for v in vals):
                 reasons.append("Missing question mark(s)")
             elif all(isinstance(v, (int, float)) for v in vals) and isinstance(row.total_15, (int, float)):
-                if round(sum(vals), 2) != round(row.total_15, 2):
-                    reasons.append(f"Sum {sum(vals)} != Total {row.total_15}")
+                # Match Excel ROUNDUP(SUM(B:D), 0)
+                if math.ceil(round(sum(vals), 4)) != round(row.total_15, 2):
+                    reasons.append(f"Roundup Sum {math.ceil(round(sum(vals), 4))} != Total {row.total_15}")
             if row.assignment_5 is None:
                 reasons.append("Missing assignment mark")
         if reasons:
@@ -277,9 +278,9 @@ async def extract_sem_pdf(pdf_file: UploadFile = File(...)):
     prompt = """
     Extract every student's Hall Ticket / Roll Number and their Subject Grade from this Semester-End Exam (SEE) result PDF.
     Rules:
-    - Normalize roll numbers (e.g., 22KT1A4401, 23KT5A4401).
-    - Return exact letter grades in uppercase: A+, A, B, C, D, E, F, or AB (Absent).
-    - If a student has multiple subjects listed in one row, extract the grade for the target subject table shown.
+- Normalize roll numbers (e.g., 22KT1A4401, 23KT5A4401).
+- Return exact letter grades in uppercase: A+, A, B, C, D, E, F, or AB (Absent).
+- If a student has multiple subjects listed in one row, extract the grade for the target subject table shown.
     """
     parsed = call_gemini_with_fallback(
         client,
@@ -320,7 +321,6 @@ async def extract_copo_matrix(matrix_file: UploadFile = File(...)):
             raw_rows = []
             for r in range(1, ws.max_row + 1):
                 vals = [ws.cell(r, c).value for c in range(1, min(20, ws.max_column + 1))]
-                # Trim leading None cells so 'CO1' aligns at index 0
                 while vals and vals[0] is None:
                     vals.pop(0)
                 if vals:
@@ -356,7 +356,8 @@ async def generate_excel(
             ws_mid = wb["Mid Attainment"]
             ws_assign = wb["Assignment_Marks"]
             marks_by_roll = {r.roll_no.strip().upper(): r for r in mid_data.rows}
-            start_row, end_row = (5, 68) if mid_data.mid_number == 1 else (89, 152)
+            # Mid 1 is rows 5..67; Mid 2 is rows 88..150
+            start_row, end_row = (5, 67) if mid_data.mid_number == 1 else (88, 150)
 
             for r in range(start_row, end_row + 1):
                 reg_no = ws_mid.cell(r, 1).value
@@ -366,22 +367,23 @@ async def generate_excel(
                 if reg_no not in marks_by_roll:
                     continue
                 item = marks_by_roll[reg_no]
+
+                # Write ONLY to raw input columns (B=2, C=3, D=4, F=6, H=8)
+                # Leave formulas in E (5), G (7), I (9), and J (10) untouched!
                 ws_mid.cell(r, 2, item.q1_co1)
                 ws_mid.cell(r, 3, item.q2_co2)
                 ws_mid.cell(r, 4, item.q3_co3)
-                if str(item.q1_co1).upper() == "AB":
-                    for c in range(5, 11):
-                        ws_mid.cell(r, c, "AB")
-                else:
-                    ws_mid.cell(r, 5, f"=SUM(B{r}:D{r})")
-                    ws_mid.cell(r, 6, item.quiz_10)
-                    ws_mid.cell(r, 7, f"=E{r}+F{r}")
-                    ws_mid.cell(r, 8, item.assignment_5)
-                    ws_mid.cell(r, 9, f"=G{r}+H{r}")
-                    ws_mid.cell(r, 10, f"=ROUND(I{r}/30*100, 2)")
+                ws_mid.cell(r, 6, item.quiz_10)
+                ws_mid.cell(r, 8, item.assignment_5)
+
+                # Ensure formulas are always present even if an older template is uploaded
+                ws_mid.cell(r, 5, f'=IF(COUNTA(B{r}:D{r})=0,"",IF(COUNTIF(B{r}:D{r},"AB")>0,"AB",ROUNDUP(SUM(B{r}:D{r}),0)))')
+                ws_mid.cell(r, 7, f'=IF(AND(E{r}="",F{r}=""),"",IF(E{r}="AB","AB",SUM(E{r},F{r})))')
+                ws_mid.cell(r, 9, f'=IF(AND(E{r}="",F{r}="",H{r}=""),"",IF(E{r}="AB",0,SUM(G{r},H{r})))')
+                ws_mid.cell(r, 10, f'=IF(I{r}="","",IF(E{r}="AB",0,ROUND((I{r}/30)*100,2)))')
 
             assign_cols = (2, 3, 4) if mid_data.mid_number == 1 else (9, 10, 11)
-            for r in range(5, 69):
+            for r in range(5, 68):
                 reg_no = ws_assign.cell(r, 1).value
                 if reg_no and str(reg_no).strip().upper() in marks_by_roll:
                     val = marks_by_roll[str(reg_no).strip().upper()].assignment_5
@@ -393,7 +395,6 @@ async def generate_excel(
         sem_data = SemExtractionResponse.model_validate_json(sem_payload_json)
         if sem_data.rows:
             subject_label = sem_data.subject or subject_label
-            # Handle trailing space in 'Sem-End Evaluation '
             see_sheet_name = next(
                 (name for name in wb.sheetnames if name.strip().lower() == "sem-end evaluation"),
                 "Sem-End Evaluation ",
@@ -401,8 +402,7 @@ async def generate_excel(
             ws_see = wb[see_sheet_name]
             grades_by_roll = {r.roll_no.strip().upper(): r.grade.strip().upper() for r in sem_data.rows}
 
-            # In Sem-End Evaluation: Col C (3) = Reg. No, Col D (4) = Grade (Rows 4..67)
-            for r in range(4, 68):
+            for r in range(4, 67):
                 reg_no = ws_see.cell(r, 3).value
                 if not reg_no:
                     continue
@@ -415,7 +415,6 @@ async def generate_excel(
         copo_data = CoPoMatrixResponse.model_validate_json(copo_payload_json)
         if copo_data.rows:
             ws_po = wb["PO_Attainment"]
-            # Rows 6..11 correspond to CO1..CO6; Cols C..Q (3..17) correspond to PO1..PO12, PSO1..PSO3
             co_row_map = {"CO1": 6, "CO2": 7, "CO3": 8, "CO4": 9, "CO5": 10, "CO6": 11}
             for matrix_row in copo_data.rows:
                 co_key = matrix_row.co.strip().upper().replace(" ", "")
@@ -425,6 +424,14 @@ async def generate_excel(
                 for idx, key in enumerate(PO_PSO_KEYS):
                     val = getattr(matrix_row, key)
                     ws_po.cell(target_r, 3 + idx, val if val in (1, 2, 3) else None)
+
+            # Ensure all 6 CO rows x 15 PO/PSO columns in table 2 have the formula
+            for idx_co in range(6):
+                r_map = 6 + idx_co
+                r_out = 19 + idx_co
+                for idx_col in range(15):
+                    col_letter = openpyxl.utils.get_column_letter(3 + idx_col)
+                    ws_po.cell(r_out, 3 + idx_col, f'=IF({col_letter}{r_map}="","",ROUND({col_letter}{r_map}*$D$14/3,2))')
 
     out_stream = io.BytesIO()
     wb.save(out_stream)
