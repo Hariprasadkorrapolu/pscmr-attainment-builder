@@ -34,23 +34,29 @@ type CoPoMatrixRow = {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-export default function AttainmentBuilderPage() {
-  const [activeTab, setActiveTab] = useState<"mid" | "sem" | "copo">("sem");
-  const [excelFile, setExcelFile] = useState<File | null>(null);
-  const [subject, setSubject] = useState<string>("Course");
-  const [loading, setLoading] = useState(false);
-
-  // Tab 1: Mid-1 / Mid-2 State
-  const [midPdf, setMidPdf] = useState<File | null>(null);
-  const [midNumber, setMidNumber] = useState<number>(1);
-  const [midRows, setMidRows] = useState<StudentRow[]>([]);
-
-  // Tab 2: Sem-End Evaluation (SEE) State
+export default function OneShotAttainmentPage() {
+  // All 5 files uploaded ONCE on one screen
+  const [templateFile, setTemplateFile] = useState<File | null>(null);
+  const [mid1Pdf, setMid1Pdf] = useState<File | null>(null);
+  const [mid2Pdf, setMid2Pdf] = useState<File | null>(null);
   const [semPdf, setSemPdf] = useState<File | null>(null);
-  const [semRows, setSemRows] = useState<SemGradeRow[]>([]);
+  const [copoFile, setCopoFile] = useState<File | null>(null);
 
-  // Tab 3: CO-PO Mapping Matrix State
-  const [matrixFile, setMatrixFile] = useState<File | null>(null);
+  // Course metadata
+  const [subject, setSubject] = useState<string>("");
+  const [courseCode, setCourseCode] = useState<string>("");
+  const [facultyName, setFacultyName] = useState<string>("");
+  const [academicYear, setAcademicYear] = useState<string>("2025-26");
+
+  // Extracted state
+  const [extracted, setExtracted] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [reviewTab, setReviewTab] = useState<"mid1" | "mid2" | "sem" | "copo">("mid1");
+
+  const [mid1Rows, setMid1Rows] = useState<StudentRow[]>([]);
+  const [mid2Rows, setMid2Rows] = useState<StudentRow[]>([]);
+  const [semRows, setSemRows] = useState<SemGradeRow[]>([]);
   const [copoRows, setCopoRows] = useState<CoPoMatrixRow[]>(
     ["CO1", "CO2", "CO3", "CO4", "CO5", "CO6"].map((co) => ({
       co,
@@ -60,182 +66,302 @@ export default function AttainmentBuilderPage() {
     }))
   );
 
-  // Extract Mid PDF
-  const handleExtractMid = async () => {
-    if (!midPdf) return alert("Upload the Mid Award List PDF first.");
+  // Step 1: Process ALL uploaded files in ONE click
+  const handleProcessAll = async () => {
+    if (!templateFile) return alert("Please upload the Master Attainment Excel Template (.xlsx).");
+    if (!mid1Pdf && !mid2Pdf && !semPdf && !copoFile) {
+      return alert("Please upload at least one source file (Mid-1, Mid-2, Sem-End Grades, or CO-PO Matrix).");
+    }
+
     setLoading(true);
+    setStatusMsg("Reading all uploaded files & matching roll numbers...");
     try {
       const formData = new FormData();
-      formData.append("pdf_file", midPdf);
-      formData.append("mid_number", String(midNumber));
-      const res = await fetch(`${API_BASE}/api/extract-pdf`, { method: "POST", body: formData });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+      if (mid1Pdf) formData.append("mid1_pdf", mid1Pdf);
+      if (mid2Pdf) formData.append("mid2_pdf", mid2Pdf);
+      if (semPdf) formData.append("sem_pdf", semPdf);
+      if (copoFile) formData.append("copo_file", copoFile);
+
+      const res = await fetch(`${API_BASE}/api/extract-all`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || "Extraction failed");
+      }
+
       const data = await res.json();
-      setSubject(data.subject || subject);
-      setMidRows(data.rows || []);
+      if (!subject && data.subject) setSubject(data.subject);
+      setMid1Rows(data.mid1_rows || []);
+      setMid2Rows(data.mid2_rows || []);
+      setSemRows(data.sem_rows || []);
+      if (data.copo_rows?.length) setCopoRows(data.copo_rows);
+
+      // Jump to first populated review tab
+      if (data.mid1_rows?.length) setReviewTab("mid1");
+      else if (data.mid2_rows?.length) setReviewTab("mid2");
+      else if (data.sem_rows?.length) setReviewTab("sem");
+      else setReviewTab("copo");
+
+      setExtracted(true);
+      setStatusMsg("All files extracted! Review any amber-highlighted rows below, then download your final Excel.");
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to extract Mid PDF.");
+      alert(err instanceof Error ? err.message : "Failed to process files.");
+      setStatusMsg("");
     } finally {
       setLoading(false);
     }
   };
 
-  // Extract Sem-End PDF
-  const handleExtractSem = async () => {
-    if (!semPdf) return alert("Upload the Sem-End Result PDF first.");
+  // Step 2: Generate & download ONE complete Excel workbook
+  const handleDownloadFinalExcel = async () => {
+    if (!templateFile) return alert("Master Excel template is missing.");
     setLoading(true);
+    setStatusMsg("Writing Mid-1, Mid-2, Sem-End Grades, and CO-PO Matrix into Excel...");
     try {
       const formData = new FormData();
-      formData.append("pdf_file", semPdf);
-      const res = await fetch(`${API_BASE}/api/extract-sem-pdf`, { method: "POST", body: formData });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
-      const data = await res.json();
-      setSubject(data.subject || subject);
-      setSemRows(data.rows || []);
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to extract Sem-End PDF.");
-    } finally {
-      setLoading(false);
-    }
-  };
+      formData.append("template_file", templateFile);
+      formData.append(
+        "payload_json",
+        JSON.stringify({
+          subject: subject || "Course",
+          faculty_name: facultyName,
+          course_code: courseCode,
+          academic_year: academicYear,
+          mid1_rows: mid1Rows,
+          mid2_rows: mid2Rows,
+          sem_rows: semRows,
+          copo_rows: copoRows,
+        })
+      );
 
-  // Extract CO-PO Mapping (.docx / .xlsx)
-  const handleExtractMatrix = async () => {
-    if (!matrixFile) return alert("Upload the CO-PO Mapping Word (.docx) or Excel (.xlsx) file first.");
-    setLoading(true);
-    try {
-      const formData = new FormData();
-      formData.append("matrix_file", matrixFile);
-      const res = await fetch(`${API_BASE}/api/extract-copo-matrix`, { method: "POST", body: formData });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
-      const data = await res.json();
-      setCopoRows(data.rows || []);
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to parse CO-PO Mapping file.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Unified Export to R20_22KT_CSD.xlsx
-  const handleExportExcel = async () => {
-    if (!excelFile) return alert("Upload your college Attainment Excel template (.xlsx) at the top first.");
-    setLoading(true);
-    try {
-      const formData = new FormData();
-      formData.append("template_file", excelFile);
-      if (midRows.length > 0) {
-        formData.append("mid_payload_json", JSON.stringify({ mid_number: midNumber, subject, rows: midRows }));
-      }
-      if (semRows.length > 0) {
-        formData.append("sem_payload_json", JSON.stringify({ subject, rows: semRows }));
-      }
-      if (copoRows.some((r) => PO_PSO_KEYS.some((k) => r[k] !== null))) {
-        formData.append("copo_payload_json", JSON.stringify({ rows: copoRows }));
+      const res = await fetch(`${API_BASE}/api/generate-all-excel`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || "Excel generation failed");
       }
 
-      const res = await fetch(`${API_BASE}/api/generate-excel`, { method: "POST", body: formData });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `PSCMR_${subject}_Attainment_Populated.xlsx`;
+      a.download = `PSCMR_${(subject || "Course").replace(/[^A-Za-z0-9_-]+/g, "_")}_Complete_Attainment.xlsx`;
       a.click();
+      setStatusMsg("Done! Complete Attainment Excel downloaded.");
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Excel export failed.");
+      alert(err instanceof Error ? err.message : "Failed to generate Excel.");
     } finally {
       setLoading(false);
     }
   };
 
+  const updateMidRow = (which: "mid1" | "mid2", idx: number, field: keyof StudentRow, val: string) => {
+    const parsed = val === "" ? null : val.toUpperCase() === "AB" ? "AB" : isNaN(Number(val)) ? val : Number(val);
+    const updater = (prev: StudentRow[]) => {
+      const copy = [...prev];
+      copy[idx] = { ...copy[idx], [field]: parsed, needs_review: false, review_reason: "" };
+      return copy;
+    };
+    if (which === "mid1") setMid1Rows(updater);
+    else setMid2Rows(updater);
+  };
+
+  const totalFlagged =
+    mid1Rows.filter((r) => r.needs_review).length +
+    mid2Rows.filter((r) => r.needs_review).length +
+    semRows.filter((r) => r.needs_review).length;
+
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 p-8">
+    <main className="min-h-screen bg-slate-950 text-slate-100 p-6 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Top Header + Master Excel Template Upload */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-5">
+        {/* Header */}
+        <header className="border-b border-slate-800 pb-4 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
           <div>
-            <h1 className="text-2xl font-bold text-white">PSCMR CO-PO Attainment Builder</h1>
+            <h1 className="text-2xl font-bold text-white">PSCMR One-Shot CO-PO Attainment Generator</h1>
             <p className="text-sm text-slate-400">
-              Populate Mid Attainment, Sem-End Evaluation (Grades), and PO_Attainment Matrix into one Excel workbook
+              Upload all files once → Verify everything together → Download ONE complete Excel workbook
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 bg-slate-900 p-3 rounded-xl border border-slate-800">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Master Excel Template (.xlsx)</label>
-              <input
-                type="file"
-                accept=".xlsx"
-                onChange={(e) => setExcelFile(e.target.files?.[0] || null)}
-                className="text-xs text-slate-300"
-              />
-            </div>
-            <button
-              onClick={handleExportExcel}
-              disabled={loading}
-              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium py-2.5 px-4 rounded-lg text-sm"
-            >
-              Download Updated Excel
-            </button>
-          </div>
+          {statusMsg && <span className="text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800 px-3 py-1.5 rounded-lg">{statusMsg}</span>}
         </header>
 
-        {/* Navigation Tabs */}
-        <div className="flex gap-2 border-b border-slate-800 pb-2">
-          <button
-            onClick={() => setActiveTab("sem")}
-            className={`px-4 py-2 rounded-lg text-sm font-medium ${
-              activeTab === "sem" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white"
-            }`}
-          >
-            1. Sem-End Evaluation (Grades PDF) {semRows.length > 0 && `(${semRows.length})`}
-          </button>
-          <button
-            onClick={() => setActiveTab("copo")}
-            className={`px-4 py-2 rounded-lg text-sm font-medium ${
-              activeTab === "copo" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white"
-            }`}
-          >
-            2. CO-PO Mapping (Word / Excel)
-          </button>
-          <button
-            onClick={() => setActiveTab("mid")}
-            className={`px-4 py-2 rounded-lg text-sm font-medium ${
-              activeTab === "mid" ? "bg-indigo-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white"
-            }`}
-          >
-            3. Mid-1 / Mid-2 Marks (PDF) {midRows.length > 0 && `(${midRows.length})`}
-          </button>
-        </div>
+        {/* STEP 1: ALL-IN-ONE DROPZONE GRID */}
+        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-indigo-300">Step 1: Upload All Subject Files Once</h2>
+            <span className="text-xs text-slate-400">Upload whichever files you have ready (Mid-1, Mid-2, Sem-End, CO-PO)</span>
+          </div>
 
-        {/* TAB 1: SEM-END EVALUATION */}
-        {activeTab === "sem" && (
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-end gap-4 bg-slate-900 p-5 rounded-xl border border-slate-800">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Upload Sem-End Result PDF (Grades)</label>
-                <input type="file" accept=".pdf" onChange={(e) => setSemPdf(e.target.files?.[0] || null)} className="text-sm" />
+          {/* 5 File Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className={`p-4 rounded-xl border ${templateFile ? "border-emerald-600/60 bg-emerald-950/20" : "border-indigo-500/50 bg-slate-800/60"}`}>
+              <label className="block text-xs font-semibold text-indigo-300 mb-1">1. Master Template (.xlsx) *</label>
+              <p className="text-[11px] text-slate-400 mb-2">Blank PSCMR Attainment Sheet</p>
+              <input type="file" accept=".xlsx" onChange={(e) => setTemplateFile(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+
+            <div className={`p-4 rounded-xl border ${mid1Pdf ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">2. Mid-1 Award List (.pdf)</label>
+              <p className="text-[11px] text-slate-400 mb-2">CO1, CO2, CO3 + Quiz + Assign</p>
+              <input type="file" accept=".pdf" onChange={(e) => setMid1Pdf(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+
+            <div className={`p-4 rounded-xl border ${mid2Pdf ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">3. Mid-2 Award List (.pdf)</label>
+              <p className="text-[11px] text-slate-400 mb-2">CO4, CO5, CO6 + Quiz + Assign</p>
+              <input type="file" accept=".pdf" onChange={(e) => setMid2Pdf(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+
+            <div className={`p-4 rounded-xl border ${semPdf ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">4. Sem-End Grades (.pdf)</label>
+              <p className="text-[11px] text-slate-400 mb-2">University Result Grades (A+..F)</p>
+              <input type="file" accept=".pdf" onChange={(e) => setSemPdf(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+
+            <div className={`p-4 rounded-xl border ${copoFile ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">5. CO-PO Matrix (.docx/.xlsx)</label>
+              <p className="text-[11px] text-slate-400 mb-2">CO1–CO6 vs PO1–PO12 & PSOs</p>
+              <input type="file" accept=".docx,.xlsx" onChange={(e) => setCopoFile(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+          </div>
+
+          {/* Optional Course Header Info + Single Action Button */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-800">
+            <input
+              placeholder="Subject Name (e.g. ML)"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs"
+            />
+            <input
+              placeholder="Course Code (e.g. R2032051)"
+              value={courseCode}
+              onChange={(e) => setCourseCode(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs"
+            />
+            <input
+              placeholder="Faculty Name"
+              value={facultyName}
+              onChange={(e) => setFacultyName(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs"
+            />
+            <input
+              placeholder="Academic Year (e.g. 2025-26)"
+              value={academicYear}
+              onChange={(e) => setAcademicYear(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs"
+            />
+            <button
+              onClick={handleProcessAll}
+              disabled={loading}
+              className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-lg text-sm"
+            >
+              {loading ? "Processing All Files..." : "Extract All Files at Once"}
+            </button>
+          </div>
+        </section>
+
+        {/* STEP 2: UNIFIED REVIEW & SINGLE DOWNLOAD */}
+        {extracted && (
+          <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="p-4 bg-slate-800/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setReviewTab("mid1")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "mid1" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                >
+                  Mid-1 ({mid1Rows.length})
+                </button>
+                <button
+                  onClick={() => setReviewTab("mid2")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "mid2" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                >
+                  Mid-2 ({mid2Rows.length})
+                </button>
+                <button
+                  onClick={() => setReviewTab("sem")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "sem" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                >
+                  Sem-End Grades ({semRows.length})
+                </button>
+                <button
+                  onClick={() => setReviewTab("copo")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "copo" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                >
+                  CO-PO Matrix (6×15)
+                </button>
+
+                {totalFlagged > 0 && (
+                  <span className="ml-2 text-xs text-amber-400 font-medium">
+                    ⚠ {totalFlagged} cell(s) flagged for quick check
+                  </span>
+                )}
               </div>
+
               <button
-                onClick={handleExtractSem}
+                onClick={handleDownloadFinalExcel}
                 disabled={loading}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 px-5 rounded-lg text-sm"
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2.5 px-5 rounded-xl text-sm shadow-lg"
               >
-                {loading ? "Extracting Grades..." : "Extract Grades & Match Roll Nos"}
+                Download Complete Attainment Excel (All Sheets)
               </button>
             </div>
 
-            {semRows.length > 0 && (
-              <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-hidden">
-                <div className="p-4 border-b border-slate-800 text-sm font-medium">
-                  Extracted {semRows.length} Student Grades → Writes to <code className="text-indigo-400">Sem-End Evaluation</code> (Col D)
-                </div>
-                <div className="overflow-x-auto max-h-[500px]">
+            {/* Review Table: Mid-1 or Mid-2 */}
+            {(reviewTab === "mid1" || reviewTab === "mid2") && (
+              <div className="overflow-x-auto max-h-[520px]">
+                {(reviewTab === "mid1" ? mid1Rows : mid2Rows).length === 0 ? (
+                  <p className="p-6 text-sm text-slate-400">No {reviewTab.toUpperCase()} PDF was uploaded in Step 1.</p>
+                ) : (
+                  <table className="w-full text-sm text-left">
+                    <thead className="bg-slate-800 text-slate-300 sticky top-0">
+                      <tr>
+                        <th className="p-3">Roll No</th>
+                        <th className="p-3">{reviewTab === "mid1" ? "CO1 (5M)" : "CO4 (5M)"}</th>
+                        <th className="p-3">{reviewTab === "mid1" ? "CO2 (5M)" : "CO5 (5M)"}</th>
+                        <th className="p-3">{reviewTab === "mid1" ? "CO3 (5M)" : "CO6 (5M)"}</th>
+                        <th className="p-3">Quiz (10M)</th>
+                        <th className="p-3">Assign (5M)</th>
+                        <th className="p-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {(reviewTab === "mid1" ? mid1Rows : mid2Rows).map((row, idx) => (
+                        <tr key={row.roll_no} className={row.needs_review ? "bg-amber-950/30" : ""}>
+                          <td className="p-2 font-mono">{row.roll_no}</td>
+                          {(["q1_co1", "q2_co2", "q3_co3", "quiz_10", "assignment_5"] as const).map((field) => (
+                            <td key={field} className="p-2">
+                              <input
+                                value={row[field] ?? ""}
+                                onChange={(e) => updateMidRow(reviewTab, idx, field, e.target.value)}
+                                className="w-16 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-center"
+                              />
+                            </td>
+                          ))}
+                          <td className="p-2 text-xs text-amber-400">{row.review_reason || "OK"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            {/* Review Table: Sem-End Grades */}
+            {reviewTab === "sem" && (
+              <div className="overflow-x-auto max-h-[520px]">
+                {semRows.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-400">No Sem-End Grades PDF was uploaded in Step 1.</p>
+                ) : (
                   <table className="w-full text-sm text-left">
                     <thead className="bg-slate-800 text-slate-300 sticky top-0">
                       <tr>
                         <th className="p-3">Reg. No</th>
-                        <th className="p-3">Grade (Col D)</th>
+                        <th className="p-3">Grade</th>
                         <th className="p-3">Status</th>
                       </tr>
                     </thead>
@@ -247,14 +373,9 @@ export default function AttainmentBuilderPage() {
                             <input
                               value={row.grade}
                               onChange={(e) => {
-                                const updated = [...semRows];
-                                updated[idx] = {
-                                  ...updated[idx],
-                                  grade: e.target.value.toUpperCase(),
-                                  needs_review: false,
-                                  review_reason: "",
-                                };
-                                setSemRows(updated);
+                                const copy = [...semRows];
+                                copy[idx] = { ...copy[idx], grade: e.target.value.toUpperCase(), needs_review: false, review_reason: "" };
+                                setSemRows(copy);
                               }}
                               className="w-20 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-center font-semibold"
                             />
@@ -264,149 +385,42 @@ export default function AttainmentBuilderPage() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                )}
               </div>
             )}
-          </section>
-        )}
 
-        {/* TAB 2: CO-PO MAPPING MATRIX */}
-        {activeTab === "copo" && (
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-end gap-4 bg-slate-900 p-5 rounded-xl border border-slate-800">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Upload CO-PO Mapping File (.docx or .xlsx)</label>
-                <input
-                  type="file"
-                  accept=".docx,.xlsx"
-                  onChange={(e) => setMatrixFile(e.target.files?.[0] || null)}
-                  className="text-sm"
-                />
-              </div>
-              <button
-                onClick={handleExtractMatrix}
-                disabled={loading}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 px-5 rounded-lg text-sm"
-              >
-                {loading ? "Reading Table..." : "Load CO-PO Table"}
-              </button>
-            </div>
-
-            <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto p-4">
-              <p className="text-xs text-slate-400 mb-3">
-                Numbers (1, 2, 3) will be pasted into <code className="text-indigo-400">PO_Attainment</code> rows 6–11 (Cols C–Q). Dashes (–) stay blank so Excel AVERAGE formulas calculate accurately.
-              </p>
-              <table className="w-full text-xs text-center border-collapse">
-                <thead>
-                  <tr className="bg-slate-800 text-slate-300">
-                    <th className="p-2 text-left">CO</th>
-                    {PO_PSO_KEYS.map((k) => (
-                      <th key={k} className="p-2">{k}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {copoRows.map((row, rIdx) => (
-                    <tr key={row.co}>
-                      <td className="p-2 font-bold text-left text-indigo-300">{row.co}</td>
+            {/* Review Table: CO-PO Matrix */}
+            {reviewTab === "copo" && (
+              <div className="overflow-x-auto p-4">
+                <table className="w-full text-xs text-center border-collapse">
+                  <thead>
+                    <tr className="bg-slate-800 text-slate-300">
+                      <th className="p-2 text-left">CO</th>
                       {PO_PSO_KEYS.map((k) => (
-                        <td key={k} className="p-1">
-                          <input
-                            value={row[k] ?? ""}
-                            placeholder="-"
-                            onChange={(e) => {
-                              const raw = e.target.value.trim();
-                              const num = raw === "" || raw === "-" ? null : Number(raw);
-                              const updated = [...copoRows];
-                              updated[rIdx] = {
-                                ...updated[rIdx],
-                                [k]: num === 1 || num === 2 || num === 3 ? num : null,
-                              };
-                              setCopoRows(updated);
-                            }}
-                            className="w-10 bg-slate-800 border border-slate-700 rounded py-1 text-center"
-                          />
-                        </td>
+                        <th key={k} className="p-2">{k}</th>
                       ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* TAB 3: MID-1 / MID-2 MARKS */}
-        {activeTab === "mid" && (
-          <section className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-900 p-5 rounded-xl border border-slate-800">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Mid Award List (PDF)</label>
-                <input type="file" accept=".pdf" onChange={(e) => setMidPdf(e.target.files?.[0] || null)} className="text-sm" />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Exam Type</label>
-                <select
-                  value={midNumber}
-                  onChange={(e) => setMidNumber(Number(e.target.value))}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm"
-                >
-                  <option value={1}>Mid-1 (CO1, CO2, CO3)</option>
-                  <option value={2}>Mid-2 (CO4, CO5, CO6)</option>
-                </select>
-              </div>
-              <div className="flex items-end">
-                <button
-                  onClick={handleExtractMid}
-                  disabled={loading}
-                  className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 px-4 rounded-lg text-sm"
-                >
-                  {loading ? "Extracting PDF..." : "Extract & Match Roll Nos"}
-                </button>
-              </div>
-            </div>
-
-            {midRows.length > 0 && (
-              <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto max-h-[500px]">
-                <table className="w-full text-sm text-left">
-                  <thead className="bg-slate-800 text-slate-300 sticky top-0">
-                    <tr>
-                      <th className="p-3">Roll No</th>
-                      <th className="p-3">{midNumber === 1 ? "Unit 1 / CO1" : "Unit 3 / CO4"}</th>
-                      <th className="p-3">{midNumber === 1 ? "Unit 2 / CO2" : "Unit 4 / CO5"}</th>
-                      <th className="p-3">{midNumber === 1 ? "Unit 3 / CO3" : "Unit 5 / CO6"}</th>
-                      <th className="p-3">Quiz (10M)</th>
-                      <th className="p-3">Assign (5M)</th>
-                      <th className="p-3">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {midRows.map((row, idx) => (
-                      <tr key={row.roll_no} className={row.needs_review ? "bg-amber-950/30" : ""}>
-                        <td className="p-2 font-mono">{row.roll_no}</td>
-                        {(["q1_co1", "q2_co2", "q3_co3", "quiz_10", "assignment_5"] as const).map((field) => (
-                          <td key={field} className="p-2">
+                    {copoRows.map((row, rIdx) => (
+                      <tr key={row.co}>
+                        <td className="p-2 font-bold text-left text-indigo-300">{row.co}</td>
+                        {PO_PSO_KEYS.map((k) => (
+                          <td key={k} className="p-1">
                             <input
-                              value={row[field] ?? ""}
+                              value={row[k] ?? ""}
+                              placeholder="-"
                               onChange={(e) => {
-                                const val = e.target.value;
-                                const parsed =
-                                  val === ""
-                                    ? null
-                                    : val.toUpperCase() === "AB"
-                                    ? "AB"
-                                    : isNaN(Number(val))
-                                    ? val
-                                    : Number(val);
-                                const updated = [...midRows];
-                                updated[idx] = { ...updated[idx], [field]: parsed, needs_review: false, review_reason: "" };
-                                setMidRows(updated);
+                                const raw = e.target.value.trim();
+                                const num = raw === "" || raw === "-" ? null : Number(raw);
+                                const copy = [...copoRows];
+                                copy[rIdx] = { ...copy[rIdx], [k]: num === 1 || num === 2 || num === 3 ? num : null };
+                                setCopoRows(copy);
                               }}
-                              className="w-16 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-center"
+                              className="w-10 bg-slate-800 border border-slate-700 rounded py-1 text-center"
                             />
                           </td>
                         ))}
-                        <td className="p-2 text-xs text-amber-400">{row.review_reason || "OK"}</td>
                       </tr>
                     ))}
                   </tbody>
