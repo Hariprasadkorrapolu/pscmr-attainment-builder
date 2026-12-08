@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 
 type StudentRow = {
   roll_no: string;
@@ -41,6 +41,10 @@ export default function OneShotAttainmentPage() {
   const [mid2Pdf, setMid2Pdf] = useState<File | null>(null);
   const [semPdf, setSemPdf] = useState<File | null>(null);
   const [copoFile, setCopoFile] = useState<File | null>(null);
+  // Wake up Render free-tier backend as soon as the page opens
+  useEffect(() => {
+    fetch(`${API_BASE}/health`).catch(() => {});
+  }, []);
 
   // Course metadata
   const [subject, setSubject] = useState<string>("");
