@@ -20,6 +20,11 @@ type SemGradeRow = {
   review_reason: string;
 };
 
+type CourseEndSurveyRow = {
+  co: string;
+  score: number | null;
+};
+
 const PO_PSO_KEYS = [
   "PO1", "PO2", "PO3", "PO4", "PO5", "PO6",
   "PO7", "PO8", "PO9", "PO10", "PO11", "PO12",
@@ -35,32 +40,34 @@ type CoPoMatrixRow = {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 export default function OneShotAttainmentPage() {
-  // All 5 files uploaded ONCE on one screen
+  // 6 separate files uploaded once on one screen (Survey right before CO-PO Mapping)
   const [templateFile, setTemplateFile] = useState<File | null>(null);
   const [mid1Pdf, setMid1Pdf] = useState<File | null>(null);
   const [mid2Pdf, setMid2Pdf] = useState<File | null>(null);
   const [semPdf, setSemPdf] = useState<File | null>(null);
+  const [surveyFile, setSurveyFile] = useState<File | null>(null);
   const [copoFile, setCopoFile] = useState<File | null>(null);
-  // Wake up Render free-tier backend as soon as the page opens
+
   useEffect(() => {
     fetch(`${API_BASE}/health`).catch(() => {});
   }, []);
 
-  // Course metadata
   const [subject, setSubject] = useState<string>("");
   const [courseCode, setCourseCode] = useState<string>("");
   const [facultyName, setFacultyName] = useState<string>("");
   const [academicYear, setAcademicYear] = useState<string>("2025-26");
 
-  // Extracted state
   const [extracted, setExtracted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
-  const [reviewTab, setReviewTab] = useState<"mid1" | "mid2" | "sem" | "copo">("mid1");
+  const [reviewTab, setReviewTab] = useState<"mid1" | "mid2" | "sem" | "survey" | "copo">("mid1");
 
   const [mid1Rows, setMid1Rows] = useState<StudentRow[]>([]);
   const [mid2Rows, setMid2Rows] = useState<StudentRow[]>([]);
   const [semRows, setSemRows] = useState<SemGradeRow[]>([]);
+  const [surveyRows, setSurveyRows] = useState<CourseEndSurveyRow[]>(
+    ["CO1", "CO2", "CO3", "CO4", "CO5", "CO6"].map((co) => ({ co, score: null }))
+  );
   const [copoRows, setCopoRows] = useState<CoPoMatrixRow[]>(
     ["CO1", "CO2", "CO3", "CO4", "CO5", "CO6"].map((co) => ({
       co,
@@ -70,11 +77,10 @@ export default function OneShotAttainmentPage() {
     }))
   );
 
-  // Step 1: Process ALL uploaded files in ONE click
   const handleProcessAll = async () => {
     if (!templateFile) return alert("Please upload the Master Attainment Excel Template (.xlsx).");
-    if (!mid1Pdf && !mid2Pdf && !semPdf && !copoFile) {
-      return alert("Please upload at least one source file (Mid-1, Mid-2, Sem-End Grades, or CO-PO Matrix).");
+    if (!mid1Pdf && !mid2Pdf && !semPdf && !surveyFile && !copoFile) {
+      return alert("Please upload at least one source file.");
     }
 
     setLoading(true);
@@ -84,6 +90,7 @@ export default function OneShotAttainmentPage() {
       if (mid1Pdf) formData.append("mid1_pdf", mid1Pdf);
       if (mid2Pdf) formData.append("mid2_pdf", mid2Pdf);
       if (semPdf) formData.append("sem_pdf", semPdf);
+      if (surveyFile) formData.append("survey_file", surveyFile);
       if (copoFile) formData.append("copo_file", copoFile);
 
       const res = await fetch(`${API_BASE}/api/extract-all`, {
@@ -100,16 +107,17 @@ export default function OneShotAttainmentPage() {
       setMid1Rows(data.mid1_rows || []);
       setMid2Rows(data.mid2_rows || []);
       setSemRows(data.sem_rows || []);
+      if (data.survey_rows?.length) setSurveyRows(data.survey_rows);
       if (data.copo_rows?.length) setCopoRows(data.copo_rows);
 
-      // Jump to first populated review tab
       if (data.mid1_rows?.length) setReviewTab("mid1");
       else if (data.mid2_rows?.length) setReviewTab("mid2");
       else if (data.sem_rows?.length) setReviewTab("sem");
+      else if (data.survey_rows?.some((r: CourseEndSurveyRow) => r.score !== null)) setReviewTab("survey");
       else setReviewTab("copo");
 
       setExtracted(true);
-      setStatusMsg("All files extracted! Review any amber-highlighted rows below, then download your final Excel.");
+      setStatusMsg("All files extracted! Review below, then download your complete Excel workbook.");
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Failed to process files.");
       setStatusMsg("");
@@ -118,11 +126,10 @@ export default function OneShotAttainmentPage() {
     }
   };
 
-  // Step 2: Generate & download ONE complete Excel workbook
   const handleDownloadFinalExcel = async () => {
     if (!templateFile) return alert("Master Excel template is missing.");
     setLoading(true);
-    setStatusMsg("Writing Mid-1, Mid-2, Sem-End Grades, and CO-PO Matrix into Excel...");
+    setStatusMsg("Writing Mid-1, Mid-2, Sem-End Grades, Course End Survey, and CO-PO Matrix into Excel...");
     try {
       const formData = new FormData();
       formData.append("template_file", templateFile);
@@ -136,6 +143,7 @@ export default function OneShotAttainmentPage() {
           mid1_rows: mid1Rows,
           mid2_rows: mid2Rows,
           sem_rows: semRows,
+          survey_rows: surveyRows,
           copo_rows: copoRows,
         })
       );
@@ -182,7 +190,6 @@ export default function OneShotAttainmentPage() {
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-6 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
         <header className="border-b border-slate-800 pb-4 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
           <div>
             <h1 className="text-2xl font-bold text-white">PSCMR One-Shot CO-PO Attainment Generator</h1>
@@ -193,15 +200,14 @@ export default function OneShotAttainmentPage() {
           {statusMsg && <span className="text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800 px-3 py-1.5 rounded-lg">{statusMsg}</span>}
         </header>
 
-        {/* STEP 1: ALL-IN-ONE DROPZONE GRID */}
         <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-indigo-300">Step 1: Upload All Subject Files Once</h2>
-            <span className="text-xs text-slate-400">Upload whichever files you have ready (Mid-1, Mid-2, Sem-End, CO-PO)</span>
+            <span className="text-xs text-slate-400">Upload each separate document in its own slot below</span>
           </div>
 
-          {/* 5 File Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {/* 6 Separate Upload Cards (Course End Survey placed right BEFORE CO-PO Mapping) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className={`p-4 rounded-xl border ${templateFile ? "border-emerald-600/60 bg-emerald-950/20" : "border-indigo-500/50 bg-slate-800/60"}`}>
               <label className="block text-xs font-semibold text-indigo-300 mb-1">1. Master Template (.xlsx) *</label>
               <p className="text-[11px] text-slate-400 mb-2">Blank PSCMR Attainment Sheet</p>
@@ -226,14 +232,19 @@ export default function OneShotAttainmentPage() {
               <input type="file" accept=".pdf" onChange={(e) => setSemPdf(e.target.files?.[0] || null)} className="text-xs w-full" />
             </div>
 
+            <div className={`p-4 rounded-xl border ${surveyFile ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">5. Course End Survey (.docx/.xlsx)</label>
+              <p className="text-[11px] text-slate-400 mb-2">Reads Score column → CO Gap (Indirect)</p>
+              <input type="file" accept=".docx,.xlsx" onChange={(e) => setSurveyFile(e.target.files?.[0] || null)} className="text-xs w-full" />
+            </div>
+
             <div className={`p-4 rounded-xl border ${copoFile ? "border-emerald-600/60 bg-emerald-950/20" : "border-slate-700 bg-slate-800/40"}`}>
-              <label className="block text-xs font-semibold text-slate-200 mb-1">5. CO-PO Matrix (.docx/.xlsx)</label>
+              <label className="block text-xs font-semibold text-slate-200 mb-1">6. CO-PO Mapping (.docx/.xlsx)</label>
               <p className="text-[11px] text-slate-400 mb-2">CO1–CO6 vs PO1–PO12 & PSOs</p>
               <input type="file" accept=".docx,.xlsx" onChange={(e) => setCopoFile(e.target.files?.[0] || null)} className="text-xs w-full" />
             </div>
           </div>
 
-          {/* Optional Course Header Info + Single Action Button */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-800">
             <input
               placeholder="Subject Name (e.g. ML)"
@@ -269,7 +280,6 @@ export default function OneShotAttainmentPage() {
           </div>
         </section>
 
-        {/* STEP 2: UNIFIED REVIEW & SINGLE DOWNLOAD */}
         {extracted && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="p-4 bg-slate-800/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
@@ -291,6 +301,12 @@ export default function OneShotAttainmentPage() {
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "sem" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
                 >
                   Sem-End Grades ({semRows.length})
+                </button>
+                <button
+                  onClick={() => setReviewTab("survey")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${reviewTab === "survey" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300"}`}
+                >
+                  Course End Survey ({surveyRows.filter((r) => r.score !== null).length})
                 </button>
                 <button
                   onClick={() => setReviewTab("copo")}
@@ -315,7 +331,6 @@ export default function OneShotAttainmentPage() {
               </button>
             </div>
 
-            {/* Review Table: Mid-1 or Mid-2 */}
             {(reviewTab === "mid1" || reviewTab === "mid2") && (
               <div className="overflow-x-auto max-h-[520px]">
                 {(reviewTab === "mid1" ? mid1Rows : mid2Rows).length === 0 ? (
@@ -355,7 +370,6 @@ export default function OneShotAttainmentPage() {
               </div>
             )}
 
-            {/* Review Table: Sem-End Grades */}
             {reviewTab === "sem" && (
               <div className="overflow-x-auto max-h-[520px]">
                 {semRows.length === 0 ? (
@@ -393,7 +407,43 @@ export default function OneShotAttainmentPage() {
               </div>
             )}
 
-            {/* Review Table: CO-PO Matrix */}
+            {reviewTab === "survey" && (
+              <div className="p-4 max-w-md">
+                <p className="text-xs text-slate-400 mb-3">
+                  Extracted from the <code className="text-indigo-300">Score</code> column in your Course End Survey document → writes to <code className="text-indigo-300">Course End Survey (indirect)</code> in <code className="text-indigo-300">CO Attainment Gap</code>.
+                </p>
+                <table className="w-full text-sm text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-800 text-slate-300">
+                      <th className="p-2.5">CO</th>
+                      <th className="p-2.5">Course End Survey Score</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {surveyRows.map((row, idx) => (
+                      <tr key={row.co}>
+                        <td className="p-2.5 font-bold text-indigo-300">{row.co}</td>
+                        <td className="p-2">
+                          <input
+                            value={row.score ?? ""}
+                            placeholder="-"
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              const num = raw === "" || raw === "-" ? null : Number(raw);
+                              const copy = [...surveyRows];
+                              copy[idx] = { ...copy[idx], score: num !== null && !isNaN(num) ? num : null };
+                              setSurveyRows(copy);
+                            }}
+                            className="w-28 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-center"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             {reviewTab === "copo" && (
               <div className="overflow-x-auto p-4">
                 <table className="w-full text-xs text-center border-collapse">
