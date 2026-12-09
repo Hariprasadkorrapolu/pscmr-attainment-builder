@@ -705,8 +705,8 @@ def build_populated_workbook(template_bytes: bytes, payload: OneShotExportPayloa
         for idx in range(len(PO_PSO_KEYS)):
             col_idx = 3 + idx
             col_letter = openpyxl.utils.get_column_letter(col_idx)
-            ws_po.cell(12, col_idx, f"=ROUND(IFERROR(AVERAGE({col_letter}6:{col_letter}11),0),2)")
-            ws_po.cell(25, col_idx, f"=ROUND(IFERROR(SUM({col_letter}19:{col_letter}24)/COUNTA({col_letter}19:{col_letter}24),0),2)")
+            ws_po.cell(12, col_idx, f'=IF(COUNTA({col_letter}6:{col_letter}11)=0,"",ROUND(AVERAGE({col_letter}6:{col_letter}11),2))')
+            ws_po.cell(25, col_idx, f'=IF(COUNTA({col_letter}19:{col_letter}24)=0,"",ROUND(SUM({col_letter}19:{col_letter}24)/COUNTA({col_letter}19:{col_letter}24),2))')
 
     out_stream = io.BytesIO()
     wb.save(out_stream)
